@@ -1,0 +1,11 @@
+<resources>
+    <color name="pink_primary">#D96A91</color>
+    <color name="pink_primary_dark">#A9466B</color>
+    <color name="pink_accent">#F3A6C0</color>
+    <color name="pink_surface">#FFF7FA</color>
+    <color name="pink_card">#FFFFFF</color>
+    <color name="pink_text">#402832</color>
+    <color name="pink_muted">#876C77</color>
+    <color name="pink_selected">#FBE1EB</color>
+    <color name="pink_divider">#F0DCE4</color>
+</resources>
