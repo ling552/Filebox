@@ -22,6 +22,10 @@ FileBox 是一款基于 Android Storage Access Framework（SAF）的文件浏览
 
 Debug APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。
 
+## GitHub Actions 发布
+
+推送形如 `v2.0.0` 的 Git 标签后，GitHub Actions 会构建 Release 变体并将 APK 上传到对应的 GitHub Release。当前仓库未配置 Android 发布签名密钥，因此附件为 `*-unsigned.apk`；安装或正式分发前需使用自己的发布密钥签名。
+
 ## 授权协议
 
 本项目采用 [MIT License](LICENSE) 授权。你可以自由使用、复制、修改、合并、发布、分发、再授权和/或销售本软件及其副本，包括用于商业用途；使用或分发时须保留原版权声明和 MIT 许可证文本。软件按“现状”提供，不附带明示或默示保证，具体以 `LICENSE` 文件为准。

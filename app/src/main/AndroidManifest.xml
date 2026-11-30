@@ -4,6 +4,8 @@
     <application
         android:allowBackup="true"
         android:label="FileBox"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/Theme.FileBox"
         android:supportsRtl="true">
         <activity android:name=".EditorActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
