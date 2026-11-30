@@ -8,6 +8,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -35,6 +36,9 @@ class MainActivity : AppCompatActivity() {
     private var rootDir: DocumentFile? = null
     private var currentDir: DocumentFile? = null
     private val selected = linkedMapOf<String, DocumentFile>()
+    private var searchQuery = ""
+    private var sortMode = SortMode.NAME_ASC
+    private var directoriesFirst = true
 
     private val folderPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
@@ -51,6 +55,7 @@ class MainActivity : AppCompatActivity() {
                 rootDir = picked
                 currentDir = picked
                 selected.clear()
+                searchQuery = ""
                 val prefs = getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 if (persisted) prefs.putString(KEY_TREE, uri.toString()) else prefs.remove(KEY_TREE)
                 prefs.apply()
@@ -64,6 +69,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, true)
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        sortMode = runCatching { SortMode.valueOf(prefs.getString(KEY_SORT, SortMode.NAME_ASC.name) ?: SortMode.NAME_ASC.name) }.getOrDefault(SortMode.NAME_ASC)
+        directoriesFirst = prefs.getBoolean(KEY_DIRS_FIRST, true)
         val saved = prefs.getString(KEY_TREE, null)
         val savedRoot = saved?.let { runCatching { DocumentFile.fromTreeUri(this, Uri.parse(it)) }.getOrNull() }
         val savedRootValid = runCatching { savedRoot?.canRead() == true }.getOrDefault(false)
@@ -83,6 +90,7 @@ class MainActivity : AppCompatActivity() {
             if (root != null && currentDir?.uri != root.uri && parent != null) {
                 currentDir = parent
                 selected.clear()
+                searchQuery = ""
                 render()
             } else if (selected.isNotEmpty()) {
                 selected.clear()
@@ -108,13 +116,16 @@ class MainActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.pink_text))
             typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
-        header.addView(title, LinearLayout.LayoutParams(0, dp(52), 1f))
+        header.addView(title, LinearLayout.LayoutParams(dp(100), dp(52)))
         header.addView(button("目录") { pickFolder() })
+        header.addView(button("搜索") { showSearchDialog() })
+        header.addView(button("排序") { showSortDialog() })
+        header.addView(button("历史") { showHistoryDialog() })
         header.addView(button("刷新") { selected.clear(); render() })
-        page.addView(header)
+        page.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(header) })
 
         val path = TextView(this).apply {
-            text = currentPath(current)
+            text = currentPath(current) + if (searchQuery.isNotBlank()) " · 搜索：$searchQuery" else ""
             textSize = 13f
             setTextColor(getColor(R.color.pink_muted))
             setPadding(dp(4), dp(3), dp(4), dp(10))
@@ -134,19 +145,19 @@ class MainActivity : AppCompatActivity() {
             actions.addView(button("删除") { confirmDelete(selected.values.toList()) })
             actions.addView(button("更多") { showBatchMenu() })
         } else {
-            actions.addView(button("全选") { listChildren().forEach { selected[it.uri.toString()] = it }; render() })
-            actions.addView(TextView(this).apply { text = "${listChildren().size} 项"; gravity = Gravity.CENTER; setTextColor(getColor(R.color.pink_muted)) }, LinearLayout.LayoutParams(0, dp(46), 1f))
+            actions.addView(button("全选") { visibleChildren().forEach { selected[it.uri.toString()] = it }; render() })
+            actions.addView(TextView(this).apply { text = "${visibleChildren().size} 项"; gravity = Gravity.CENTER; setTextColor(getColor(R.color.pink_muted)) }, LinearLayout.LayoutParams(dp(72), dp(46)))
         }
-        page.addView(actions)
+        page.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(actions) })
 
         val scroll = ScrollView(this)
         listArea = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(20)) }
         scroll.addView(listArea)
         page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        val entries = listChildren().sortedWith(compareBy<DocumentFile> { !it.isDirectory }.thenBy { it.name?.lowercase(Locale.ROOT) ?: "" })
+        val entries = sortedEntries(visibleChildren())
         if (entries.isEmpty()) {
             listArea.addView(TextView(this).apply {
-                text = getString(R.string.empty_folder)
+                text = if (searchQuery.isBlank()) getString(R.string.empty_folder) else "没有匹配的文件"
                 textSize = 15f
                 gravity = Gravity.CENTER
                 setTextColor(getColor(R.color.pink_muted))
@@ -156,6 +167,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun listChildren(): List<DocumentFile> = try { currentDir?.listFiles()?.toList().orEmpty() } catch (_: Exception) { emptyList() }
+    private fun visibleChildren(): List<DocumentFile> = listChildren().filter { searchQuery.isBlank() || it.name.orEmpty().contains(searchQuery, ignoreCase = true) }
 
     private fun addEntryRow(entry: DocumentFile) {
         val selectedNow = selected.containsKey(entry.uri.toString())
@@ -210,11 +222,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openEntry(entry: DocumentFile) {
-        if (entry.isDirectory) { currentDir = entry; selected.clear(); render(); return }
+        if (entry.isDirectory) { currentDir = entry; selected.clear(); searchQuery = ""; render(); return }
         val name = entry.name.orEmpty()
+        recordHistory(entry)
         when {
-            name.lowercase(Locale.ROOT).endsWith(".zip") -> startActivity(Intent(this, ArchiveActivity::class.java).putExtra(EXTRA_URI, entry.uri.toString()).putExtra(EXTRA_NAME, name))
-            name.lowercase(Locale.ROOT).endsWith(".apk.1") -> installApk(entry)
+            ArchiveOps.isArchive(name) -> startActivity(Intent(this, ArchiveActivity::class.java).putExtra(EXTRA_URI, entry.uri.toString()).putExtra(EXTRA_NAME, name))
+            name.lowercase(Locale.ROOT).endsWith(".apk.1") || name.lowercase(Locale.ROOT).endsWith(".apk") -> installApk(entry)
             isImage(name) || isVideo(name) -> startActivity(Intent(this, PreviewActivity::class.java).putExtra(EXTRA_URI, entry.uri.toString()).putExtra(EXTRA_NAME, name).putExtra(EXTRA_VIDEO, isVideo(name)))
             else -> startActivity(Intent(this, EditorActivity::class.java).putExtra(EXTRA_URI, entry.uri.toString()).putExtra(EXTRA_NAME, name))
         }
@@ -259,7 +272,7 @@ class MainActivity : AppCompatActivity() {
         popup.menu.add("属性")
         popup.menu.add("分享")
         popup.menu.add("删除")
-        if (entry.name?.lowercase(Locale.ROOT)?.endsWith(".zip") == true) popup.menu.add("解压到此处")
+        if (ArchiveOps.isArchive(entry.name.orEmpty())) popup.menu.add("解压到此处")
         popup.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
                 "打开" -> openEntry(entry)
@@ -267,7 +280,7 @@ class MainActivity : AppCompatActivity() {
                 "属性" -> showDetails(entry)
                 "分享" -> share(listOf(entry))
                 "删除" -> confirmDelete(listOf(entry))
-                "解压到此处" -> unzip(entry, currentDir ?: return@setOnMenuItemClickListener true)
+                "解压到此处" -> extractArchive(entry, currentDir ?: return@setOnMenuItemClickListener true)
             }
             true
         }
@@ -275,7 +288,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showBatchMenu() {
-        val choices = mutableListOf("压缩为 ZIP", "分享", "取消选择")
+        val choices = mutableListOf("压缩", "分享", "取消选择")
         AlertDialog.Builder(this).setTitle("批量操作").setItems(choices.toTypedArray()) { _, which ->
             when (which) {
                 0 -> compressSelected()
@@ -315,26 +328,93 @@ class MainActivity : AppCompatActivity() {
     private fun compressSelected() {
         val items = selected.values.toList()
         if (items.isEmpty()) return
-        val defaultName = if (items.size == 1) "${items.first().name ?: "archive"}.zip" else "FileBox-${System.currentTimeMillis()}.zip"
-        val input = EditText(this).apply { setText(defaultName); setSelection(text.length) }
-        AlertDialog.Builder(this).setTitle("压缩为 ZIP").setView(input).setNegativeButton("取消", null).setPositiveButton("压缩") { _, _ ->
-            var name = input.text.toString().trim()
-            if (!name.endsWith(".zip", true)) name += ".zip"
-            lifecycleScope.launch {
-                val result = withContext(Dispatchers.IO) { StorageOps.zip(this@MainActivity, items, currentDir ?: return@withContext null, name) }
-                if (result == null) toast("压缩失败") else toast("已创建 ${result.name}")
-                selected.clear(); render()
-            }
-        }.show()
+        val formats = ArchiveOps.Format.values()
+        AlertDialog.Builder(this).setTitle("选择压缩格式").setItems(formats.map { it.label() }.toTypedArray()) { _, which ->
+            val format = formats[which]
+            val extension = format.extension()
+            val defaultName = if (items.size == 1) "${items.first().name ?: "archive"}.$extension" else "FileBox-${System.currentTimeMillis()}.$extension"
+            val input = EditText(this).apply { setText(defaultName); setSelection(text.length) }
+            AlertDialog.Builder(this).setTitle("压缩为 ${format.label()}").setView(input).setNegativeButton("取消", null).setPositiveButton("压缩") { _, _ ->
+                var name = input.text.toString().trim()
+                if (!name.endsWith(".$extension", true)) name += ".$extension"
+                lifecycleScope.launch {
+                    val result = withContext(Dispatchers.IO) { ArchiveOps.compress(this@MainActivity, items, currentDir ?: return@withContext null, name, format) }
+                    if (result == null) toast("压缩失败") else toast("已创建 ${result.name}")
+                    selected.clear(); render()
+                }
+            }.show()
+        }.setNegativeButton("取消", null).show()
     }
 
-    private fun unzip(archive: DocumentFile, destination: DocumentFile) {
+    private fun extractArchive(archive: DocumentFile, destination: DocumentFile) {
         lifecycleScope.launch {
-            val count = withContext(Dispatchers.IO) { StorageOps.unzip(this@MainActivity, archive, destination) }
-            if (count == 0) toast("没有解压内容；请检查文件或目录权限") else toast("已解压 $count 项")
+            val result = runCatching { withContext(Dispatchers.IO) { ArchiveOps.extract(this@MainActivity, archive.uri, archive.name.orEmpty(), destination) } }
+            val count = result.getOrDefault(0)
+            if (count == 0) toast("解压失败或没有内容；请检查压缩包及目录权限") else toast("已解压 $count 项")
             render()
         }
     }
+
+    private fun showSearchDialog() {
+        val input = EditText(this).apply { hint = "输入当前目录中的文件名"; setText(searchQuery); setSelection(text.length) }
+        AlertDialog.Builder(this).setTitle("搜索当前目录").setView(input)
+            .setNeutralButton("清除") { _, _ -> searchQuery = ""; selected.clear(); render() }
+            .setNegativeButton("查看全部") { _, _ -> searchQuery = ""; selected.clear(); render() }
+            .setPositiveButton("搜索") { _, _ -> searchQuery = input.text.toString().trim(); selected.clear(); render() }.show()
+    }
+
+    private fun showSortDialog() {
+        val labels = arrayOf("名称升序", "名称降序", "大小", "修改时间", "类型", "目录置前：${if (directoriesFirst) "开" else "关"}")
+        AlertDialog.Builder(this).setTitle("排序方式").setItems(labels) { dialog, which ->
+            if (which == SortMode.values().size) {
+                directoriesFirst = !directoriesFirst
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_DIRS_FIRST, directoriesFirst).apply()
+            } else {
+                sortMode = SortMode.values()[which]
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SORT, sortMode.name).apply()
+            }
+            dialog.dismiss(); render()
+        }.setNegativeButton("取消", null).show()
+    }
+
+    private fun sortedEntries(entries: List<DocumentFile>): List<DocumentFile> = entries.sortedWith { a, b ->
+        val dirCompare = if (directoriesFirst) compareValues(!a.isDirectory, !b.isDirectory) else 0
+        if (dirCompare != 0) dirCompare else when (sortMode) {
+            SortMode.NAME_ASC -> compareValues(a.name.orEmpty().lowercase(Locale.ROOT), b.name.orEmpty().lowercase(Locale.ROOT))
+            SortMode.NAME_DESC -> compareValues(b.name.orEmpty().lowercase(Locale.ROOT), a.name.orEmpty().lowercase(Locale.ROOT))
+            SortMode.SIZE -> compareValues(a.length(), b.length())
+            SortMode.MODIFIED -> compareValues(a.lastModified(), b.lastModified())
+            SortMode.TYPE -> compareValues(StorageOps.mimeType(a.name.orEmpty()), StorageOps.mimeType(b.name.orEmpty()))
+        }
+    }
+
+    private fun recordHistory(entry: DocumentFile) {
+        if (entry.isDirectory) return
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val old = prefs.getString(KEY_HISTORY, "").orEmpty().split("\n").filter { it.isNotBlank() && !it.startsWith(entry.uri.toString() + "\t") }
+        val record = "${entry.uri}\t${Uri.encode(entry.name.orEmpty())}\t${System.currentTimeMillis()}"
+        prefs.edit().putString(KEY_HISTORY, (listOf(record) + old).take(20).joinToString("\n")).apply()
+    }
+
+    private fun showHistoryDialog() {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val history = prefs.getString(KEY_HISTORY, "").orEmpty().split("\n").filter { it.isNotBlank() }
+        if (history.isEmpty()) { toast("暂无最近打开文件"); return }
+        val labels = history.map { it.split("\t").getOrNull(1)?.let { name -> Uri.decode(name) } ?: it.substringBefore("\t") }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("最近打开").setItems(labels) { _, which -> openHistory(history[which]) }
+            .setNegativeButton("清空") { _, _ -> prefs.edit().remove(KEY_HISTORY).apply(); toast("最近打开记录已清空") }.show()
+    }
+
+    private fun openHistory(record: String) {
+        val uri = runCatching { Uri.parse(record.substringBefore("\t")) }.getOrNull() ?: return
+        val entry = if (uri.scheme == "file") DocumentFile.fromFile(File(uri.path ?: return)) else DocumentFile.fromSingleUri(this, uri)
+        if (entry == null || !runCatching { entry.canRead() }.getOrDefault(false)) { toast("文件已失效或授权已撤回"); return }
+        openEntry(entry)
+    }
+
+    private enum class SortMode { NAME_ASC, NAME_DESC, SIZE, MODIFIED, TYPE }
+    private fun ArchiveOps.Format.label() = when (this) { ArchiveOps.Format.ZIP -> "ZIP"; ArchiveOps.Format.TAR -> "TAR"; ArchiveOps.Format.TAR_GZ -> "TAR.GZ"; ArchiveOps.Format.SEVEN_Z -> "7Z" }
+    private fun ArchiveOps.Format.extension() = when (this) { ArchiveOps.Format.ZIP -> "zip"; ArchiveOps.Format.TAR -> "tar"; ArchiveOps.Format.TAR_GZ -> "tar.gz"; ArchiveOps.Format.SEVEN_Z -> "7z" }
 
     private fun chooseDirectory(onPicked: (DocumentFile) -> Unit) {
         fun show(dir: DocumentFile) {
@@ -400,10 +480,12 @@ class MainActivity : AppCompatActivity() {
             val staged = withContext(Dispatchers.IO) {
                 val out = File(cacheDir, "filebox-install-${System.currentTimeMillis()}.apk")
                 val input = StorageOps.openInput(this@MainActivity, entry.uri) ?: return@withContext null
-                input.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
-                out
+                runCatching {
+                    input.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                    out
+                }.getOrElse { out.delete(); null }
             }
-            if (staged == null) { toast("无法读取 APK.1 文件"); return@launch }
+            if (staged == null) { toast("无法读取 APK 文件"); return@launch }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
                 val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
                 startActivity(settings)
@@ -453,5 +535,8 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_VIDEO = "filebox.video"
         private const val PREFS = "filebox"
         private const val KEY_TREE = "tree_uri"
+        private const val KEY_SORT = "sort_mode"
+        private const val KEY_DIRS_FIRST = "directories_first"
+        private const val KEY_HISTORY = "recent_history"
     }
 }

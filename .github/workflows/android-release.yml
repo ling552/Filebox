@@ -53,8 +53,8 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-      - name: Build release APK
-        run: ./gradlew --no-daemon --stacktrace :app:assembleRelease
+      - name: Test and build release APK
+        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleRelease
       - name: Sign and verify release APK
         shell: bash
         env:

@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
@@ -12,6 +13,7 @@ import android.view.View
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -19,6 +21,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import android.net.Uri
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -35,6 +38,7 @@ class EditorActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private var previewAction: MaterialButton? = null
     private var dirty = false
+    private var loaded = false
     private var restoring = false
     private var lastValue = ""
     private var previousValue = ""
@@ -47,8 +51,9 @@ class EditorActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        uriText = intent.getStringExtra(MainActivity.EXTRA_URI).orEmpty()
-        filename = intent.getStringExtra(MainActivity.EXTRA_NAME) ?: "未命名.txt"
+        val incomingUri = intent.data
+        uriText = intent.getStringExtra(MainActivity.EXTRA_URI) ?: incomingUri?.toString().orEmpty()
+        filename = intent.getStringExtra(MainActivity.EXTRA_NAME) ?: incomingUri?.let(::displayName) ?: "未命名.txt"
         buildUi()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -64,6 +69,16 @@ class EditorActivity : AppCompatActivity() {
         loadFile()
     }
 
+    private fun displayName(uri: Uri): String? {
+        val providerName = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        return providerName?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    }
+
     private fun buildUi() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(getColor(R.color.pink_surface)); setPadding(dp(10), dp(6), dp(10), dp(8)) }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -75,12 +90,16 @@ class EditorActivity : AppCompatActivity() {
         tools.addView(action("撤销") { undo() })
         tools.addView(action("重做") { redo() })
         tools.addView(action("查找") { showFindDialog() })
+        if (isFormattable()) tools.addView(action("格式化") { formatDocument() })
         if (isPreviewable()) {
             val previewButton = action("实时预览") { togglePreview() }
             previewAction = previewButton
             tools.addView(previewButton)
         }
-        root.addView(tools)
+        root.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tools, android.widget.FrameLayout.LayoutParams(-2, -2))
+        }, LinearLayout.LayoutParams(-1, -2))
 
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         editorPane = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -133,19 +152,28 @@ class EditorActivity : AppCompatActivity() {
 
     private fun loadFile() {
         lifecycleScope.launch {
-            val text = withContext(Dispatchers.IO) { StorageOps.readText(this@EditorActivity, android.net.Uri.parse(uriText)) }
+            val text = withContext(Dispatchers.IO) {
+                runCatching { StorageOps.openInput(this@EditorActivity, Uri.parse(uriText))?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } }.getOrNull()
+            }
+            if (text == null) {
+                Toast.makeText(this@EditorActivity, "读取失败，请检查文件权限", Toast.LENGTH_LONG).show()
+                finish()
+                return@launch
+            }
             restoring = true
             editor.setText(text)
             lastValue = text
             previousValue = text
             readOriginalSnapshot = text
             dirty = false
+            loaded = true
             restoring = false
             updateStatus()
         }
     }
 
     private fun saveFile(finishAfter: Boolean = false) {
+        if (!loaded) { Toast.makeText(this, "文件尚未读取完成", Toast.LENGTH_SHORT).show(); return }
         val content = editor.text.toString()
         lifecycleScope.launch {
             val success = withContext(Dispatchers.IO) { StorageOps.writeText(this@EditorActivity, android.net.Uri.parse(uriText), content) }
@@ -153,7 +181,7 @@ class EditorActivity : AppCompatActivity() {
                 readOriginalSnapshot = content
                 dirty = editor.text.toString() != content
                 updateStatus(if (dirty) "已保存先前版本" else "已保存")
-                if (finishAfter) finish()
+                if (finishAfter && !dirty) finish()
             } else {
                 Toast.makeText(this@EditorActivity, "保存失败，请检查文件权限或存储空间", Toast.LENGTH_LONG).show()
             }
@@ -223,6 +251,20 @@ class EditorActivity : AppCompatActivity() {
         else Toast.makeText(this, "没有找到匹配内容", Toast.LENGTH_SHORT).show()
     }
 
+    private fun formatDocument() {
+        val result = TextFormatter.formatForFile(filename, editor.text.toString())
+        if (result.isSuccess) {
+            val formatted = result.text.orEmpty()
+            if (formatted != editor.text.toString()) {
+                editor.setText(formatted)
+                editor.setSelection(formatted.length)
+            }
+            Toast.makeText(this, "格式化成功", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, result.error ?: "格式化失败，原内容未改变", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun togglePreview() {
         previewMode = !previewMode
         editorPane.visibility = View.VISIBLE
@@ -238,6 +280,7 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun isPreviewable() = filename.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("html", "htm", "md", "markdown")
+    private fun isFormattable() = filename.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("json", "xml")
     private fun isHighlightable() = filename.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("json", "kt", "kts", "java", "js", "ts", "py", "html", "xml", "css", "sh")
     private fun updateStatus(prefix: String? = null) {
         status.text = (prefix?.let { "$it · " } ?: if (dirty) "未保存 · " else "已保存 · ") + "${editor.text?.length ?: 0} 字符"
