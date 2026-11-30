@@ -24,7 +24,9 @@ Debug APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。
 
 ## GitHub Actions 发布
 
-推送形如 `v2.0.0` 的 Git 标签后，GitHub Actions 会构建 Release 变体并将 APK 上传到对应的 GitHub Release。当前仓库未配置 Android 发布签名密钥，因此附件为 `*-unsigned.apk`；安装或正式分发前需使用自己的发布密钥签名。
+推送形如 `v2.0.1` 的 Git 标签后，GitHub Actions 会构建并验证已签名的 Release APK，再上传到对应的 GitHub Release。也可在 Actions 中手动运行工作流以生成已签名的构建产物，不会创建 Release。
+
+签名使用仓库的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD` 和 `ANDROID_KEY_PASSWORD` 加密 secrets，密钥别名为 `filebox-release`。请安全备份 keystore 和密码，并在后续版本继续使用同一密钥；更换密钥可能导致 Android 无法直接升级已安装的应用。以前发布的未签名 APK 不会自动变成已签名文件。
 
 ## 授权协议
 

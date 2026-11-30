@@ -4,13 +4,14 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   release:
-    name: Build and publish APK
+    name: Build and sign APK
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -31,14 +32,41 @@ jobs:
       - name: Build release APK
         run: ./gradlew --no-daemon --stacktrace :app:assembleRelease
 
-      - name: Prepare release asset
-        run: cp app/build/outputs/apk/release/app-release-unsigned.apk "FileBox-${GITHUB_REF_NAME}-unsigned.apk"
+      - name: Sign and verify release APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64 secret}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Missing ANDROID_KEYSTORE_PASSWORD secret}"
+          : "${ANDROID_KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD secret}"
+          keystore="$RUNNER_TEMP/filebox-release.jks"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f 4 \
+            app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks "$keystore" --ks-key-alias filebox-release \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "FileBox-${GITHUB_REF_NAME}.apk" "$RUNNER_TEMP/aligned.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "FileBox-${GITHUB_REF_NAME}.apk"
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FileBox-${{ github.ref_name }}-signed
+          path: FileBox-${{ github.ref_name }}.apk
+          if-no-files-found: error
 
       - name: Create GitHub release and upload APK
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           name: FileBox ${{ github.ref_name }}
           generate_release_notes: true
-          body: 'Android release APK (unsigned). Sign with your own release key before installation or distribution.'
-          files: FileBox-${{ github.ref_name }}-unsigned.apk
+          body: 'Android release APK, signed with the FileBox release key.'
+          files: FileBox-${{ github.ref_name }}.apk
           fail_on_unmatched_files: true
